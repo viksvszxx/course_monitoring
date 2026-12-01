@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="uk">
+<head>
+  <meta charset="utf-8">
+  <title>Моніторинг обладнання</title>
+</head>
+<body>
+  <h1>Пристрої</h1>
+  <form method="get" action="{% url 'monitoring:index' %}">
+    <input type="search" name="q" value="{{ q }}" placeholder="Частина назви">
+    <button type="submit">Знайти</button>
+  </form>
+  {% if q %}<p>Результати пошуку за запитом «{{ q }}»</p>{% endif %}
+  <ul>
+    {% for device in devices %}
+    <li><a href="{% url 'monitoring:detail' device.pk %}">{{ device.name }}</a> — {{ device.serial }}</li>
+    {% empty %}
+    <li>Пристроїв немає</li>
+    {% endfor %}
+  </ul>
+</body>
+</html>
