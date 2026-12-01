@@ -13,7 +13,9 @@
   {% if q %}<p>Результати пошуку за запитом «{{ q }}»</p>{% endif %}
   <ul>
     {% for device in devices %}
-    <li><a href="{% url 'monitoring:detail' device.pk %}">{{ device.name }}</a> — {{ device.serial }}</li>
+    <li><a href="{% url 'monitoring:detail' device.pk %}">{{ device.name }}</a> — {{ device.serial }}:
+      {{ device.reading_count }} вимірювань; середня температура
+      {% if device.mean_temperature is None %}немає даних{% else %}{{ device.mean_temperature|floatformat:2 }} °C{% endif %}</li>
     {% empty %}
     <li>Пристроїв немає</li>
     {% endfor %}

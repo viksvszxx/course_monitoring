@@ -1,8 +1,13 @@
+from datetime import datetime
+from decimal import Decimal
+
 from django.contrib.auth import get_user_model
+from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
+from django.db.models import Avg, Count, ProtectedError
 from django.test import TestCase
 from django.urls import reverse
-from .models import Device
+from .models import Device, Measurement, Passport, Tag
 
 # Варіант 5 «Кімната мережевого обладнання» (profiles_15_18.json)
 PROFILE_DEVICES = [
@@ -103,3 +108,92 @@ class AdminAccessTests(TestCase):
         self.assertEqual(self.client.get("/admin/").status_code, 200)
         response = self.client.get("/admin/monitoring/device/")
         self.assertEqual(response.status_code, 403)
+
+
+# ЛР17: вимірювання профілю варіанта 5 (serial, temperature, час UTC)
+PROFILE_MEASUREMENTS = [
+    ("V05-A", "29.00", "08:00"), ("V05-A", "31.00", "08:30"), ("V05-A", "30.00", "09:00"),
+    ("V05-A", "36.00", "09:30"), ("V05-A", "32.00", "10:00"),
+    ("V05-B", "33.00", "08:00"), ("V05-B", "32.00", "08:30"), ("V05-B", "35.00", "09:00"),
+    ("V05-B", "37.00", "09:30"), ("V05-B", "34.00", "10:00"),
+]
+
+
+class RelatedModelsTests(TestCase):
+    def setUp(self):
+        self.devices = {serial: Device.objects.create(name=name, serial=serial)
+                        for name, serial in PROFILE_DEVICES}
+        Passport.objects.create(device=self.devices["V05-A"], location="Стійка А")
+        Passport.objects.create(device=self.devices["V05-B"], location="Шафа Б")
+        tags = {n: Tag.objects.create(name=n) for n in ("Мережеве", "Вентиляція", "Резерв")}
+        self.devices["V05-A"].tags.set([tags["Мережеве"], tags["Вентиляція"]])
+        self.devices["V05-B"].tags.set([tags["Мережеве"]])
+        self.devices["V05-C"].tags.set([tags["Резерв"]])
+        for serial, value, hm in PROFILE_MEASUREMENTS:
+            Measurement.objects.create(device=self.devices[serial], temperature=Decimal(value),
+                measured_at=datetime.fromisoformat(f"2026-10-05T{hm}:00+00:00"))
+
+    def test_profile_minimum(self):
+        self.assertEqual((Device.objects.count(), Passport.objects.count(), Tag.objects.count(),
+                          Measurement.objects.count()), (3, 2, 3, 10))
+        self.assertEqual(self.devices["V05-C"].measurements.count(), 0)
+
+    def test_aggregate_and_annotate(self):
+        mean = Measurement.objects.aggregate(m=Avg("temperature"))["m"]
+        self.assertEqual(round(Decimal(mean), 2), Decimal("32.90"))
+        rows = {d.serial: (d.n, d.avg) for d in
+                Device.objects.annotate(n=Count("measurements"), avg=Avg("measurements__temperature"))}
+        self.assertEqual(rows["V05-A"][0], 5)
+        self.assertEqual(round(Decimal(rows["V05-A"][1]), 2), Decimal("31.60"))
+        self.assertEqual(round(Decimal(rows["V05-B"][1]), 2), Decimal("34.20"))
+        self.assertEqual(rows["V05-C"], (0, None))
+
+    def test_threshold_query(self):
+        over = list(Measurement.objects.filter(temperature__gt=Decimal("35"))
+                    .order_by("device__serial").values_list("device__serial", flat=True))
+        self.assertEqual(over, ["V05-A", "V05-B"])
+
+    def test_tag_filter_and_distinct(self):
+        qs = Device.objects.filter(tags__name__in=["Мережеве", "Вентиляція"])
+        self.assertEqual(qs.count(), 3)
+        self.assertEqual(qs.distinct().count(), 2)
+
+    def test_index_shows_aggregates_and_no_data(self):
+        response = self.client.get(reverse("monitoring:index"))
+        self.assertContains(response, "5 вимірювань")
+        self.assertContains(response, "немає даних")
+        self.assertNotContains(response, "0,00 °C")
+
+    def test_detail_newest_first(self):
+        response = self.client.get(reverse("monitoring:detail", args=[self.devices["V05-A"].pk]))
+        temps = [m.temperature for m in response.context["measurements"]]
+        self.assertEqual(temps[0], Decimal("32.00"))
+        self.assertEqual(temps[-1], Decimal("29.00"))
+        self.assertContains(response, "Стійка А")
+
+    def test_protect_keeps_history(self):
+        with self.assertRaises(ProtectedError):
+            self.devices["V05-A"].delete()
+        self.assertEqual(Measurement.objects.filter(device__serial="V05-A").count(), 5)
+
+    def test_cascade_deletes_passport(self):
+        demo = Device.objects.create(name="Демо", serial="DEMO-T")
+        Passport.objects.create(device=demo, location="Демо стіл")
+        demo.delete()
+        self.assertFalse(Passport.objects.filter(location="Демо стіл").exists())
+
+    def test_temperature_validator_and_constraint(self):
+        device = self.devices["V05-C"]
+        for value in ("-80", "150"):
+            Measurement(device=device, temperature=Decimal(value),
+                        measured_at=datetime.fromisoformat("2026-10-05T11:00:00+00:00")).full_clean()
+        bad = Measurement(device=device, temperature=Decimal("151"),
+                          measured_at=datetime.fromisoformat("2026-10-05T11:00:00+00:00"))
+        with self.assertRaises(ValidationError):
+            bad.full_clean()
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            bad.save()
+
+    def test_unique_tag_name(self):
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            Tag.objects.create(name="Резерв")
