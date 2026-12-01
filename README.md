@@ -1,72 +1,63 @@
-# course_monitoring — ЛР15
+# course_monitoring — ЛР15–18
 
-Навчальний Django-проєкт для лабораторних робіт 15–18: моніторинг температури обладнання.
-У ЛР15 налаштовано середовище, створено проєкт `config` і застосунок `monitoring`.
-Моделі, маршрути й дані додаються в наступних роботах.
+Навчальний Django-проєкт моніторингу температури обладнання (лабораторні роботи 15–18).
 
-## Варіант
+## Варіант 5 — Кімната мережевого обладнання
 
-**Варіант 5 — Кімната мережевого обладнання**
+| Device | serial | Паспорт | Мітки |
+|---|---|---|---|
+| Мережа стійка | V05-A | Стійка А | Мережеве, Вентиляція |
+| Мережа шафа | V05-B | Шафа Б | Мережеве |
+| Офіс | V05-C | — | Резерв (без вимірювань) |
 
-| Параметр | Значення |
-|---|---|
-| Пристрої (Device) | Мережа стійка; Мережа шафа; Офіс |
-| Пошуковий запит `q` | Мережа |
-| Поріг температури | 35 °C |
+Пошук `q = "Мережа"` → V05-A, V05-B. Поріг 35 °C.
+Додатковий критерій (ЛР18): на сторінці пристрою вимірювання з `temperature > 35` позначаються
+«ПЕРЕВИЩЕННЯ ПОРОГА»; рівно 35 °C перевищенням не вважається.
 
-### План даних (для ЛР16–18)
+## Що реалізовано
 
-Повний профіль варіанта береться з `profiles_15_18.json` (запис з `"variant": 5`):
+- ЛР15: середовище, проєкт `config`, застосунок `monitoring`.
+- ЛР16: модель `Device` (унікальний `serial`), admin, сторінки переліку й деталі, пошук `?q=`.
+- ЛР17: `Tag` (M:N), `Passport` (1:1, CASCADE), `Measurement` (1:N, PROTECT, Decimal, −80…150 через
+  валідатори й CheckConstraint), annotate на головній, команди `load_profile` і `orm_demo`.
+- ЛР18: `Device.owner` (PROTECT, null=True), форма `/measurements/new/` лише для власних пристроїв
+  (login_required + `queryset(owner=user)` + csrf_token), критерій > 35, 42 автоматичні тести.
 
-- три пристрої (Device), пов'язані через `serial`;
-- два паспорти пристроїв;
-- три мітки та зв'язки міток з пристроями;
-- десять вимірювань: `temperature` як десяткове число (`Decimal`, не `float`), `measured_at` у форматі ISO 8601 в UTC (`+00:00`);
-- пошук за `q = "Мережа"`, поріг 35 °C і додатковий критерій з профілю.
-
-У ЛР15 моделі, паспорти й вимірювання ще **не** створюються.
+Міграції: `0001_initial` → `0002_tag_passport_device_tags_measurement` → `0003_device_owner`.
 
 ## Середовище
 
-| Компонент | Версія |
-|---|---|
-| ОС | Windows |
-| Python | 3.12.10 (64 bit) |
-| Django | 6.1.2 |
-| asgiref | 3.13.0 |
-| sqlparse | 0.6.1 |
-| tzdata | 2026.6 |
-| SQLite | 3.49.1 |
+Windows, Python 3.12.10 (64 bit), Django 6.1.2, SQLite 3.49.1. Повний список — `requirements-lock.txt`.
 
-- `requirements.txt` — прямі залежності (Django, Flask, FastAPI, HTTPX2, Uvicorn);
-- `requirements-lock.txt` — повний перевірений список версій (`pip freeze`).
-
-Налаштування: `LANGUAGE_CODE = "uk"`, `TIME_ZONE = "Europe/Kyiv"`, база даних SQLite.
-
-## Запуск (Windows, PowerShell)
+## Відтворення з чистої бази (Windows, PowerShell)
 
 ```
+git clone https://github.com/viksvszxx/course_monitoring.git
+cd course_monitoring
 py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -VV
 .\.venv\Scripts\python.exe -m pip install -r requirements-lock.txt
 .\.venv\Scripts\python.exe manage.py migrate
 .\.venv\Scripts\python.exe manage.py check
+.\.venv\Scripts\python.exe manage.py makemigrations --check --dry-run
+.\.venv\Scripts\python.exe manage.py test monitoring -v 2
+.\.venv\Scripts\python.exe manage.py load_profile --variant 5
+.\.venv\Scripts\python.exe manage.py createsuperuser
 .\.venv\Scripts\python.exe manage.py runserver 127.0.0.1:8000
 ```
 
-Після запуску відкрити http://127.0.0.1:8000/ у браузері. Зупинка сервера: `Ctrl+C`.
+Власників пристроїв (`owner`) призначає адміністратор у `/admin/`. Нічийні пристрої (owner = NULL)
+лишаються в базі, але форма не дозволяє додавати їм вимірювання. Вхід до форми — через
+`/admin/login/` навчальним staff-обліковим записом (LOGIN_URL).
 
-## Запуск (Linux / macOS)
+## Порівняльні приклади Flask / FastAPI
 
 ```
-python3.12 -m venv .venv
-.venv/bin/python -m pip install -r requirements-lock.txt
-.venv/bin/python manage.py migrate
-.venv/bin/python manage.py check
-.venv/bin/python manage.py runserver 127.0.0.1:8000
+.\.venv\Scripts\python.exe -m flask --app framework_examples.flask_app run --host 127.0.0.1 --port 5000
+.\.venv\Scripts\python.exe -m uvicorn framework_examples.fastapi_app:app --host 127.0.0.1 --port 8001
+.\.venv\Scripts\python.exe -m unittest framework_examples.test_frameworks -v
 ```
 
 ## Що не зберігається в репозиторії
 
-`.venv/`, `__pycache__/`, `db.sqlite3`, `.env` — середовище, кеші, локальна база даних і секрети.
-База створюється заново командою `migrate`.
+`.venv/`, `__pycache__/`, `db.sqlite3` та інші `*.sqlite3`, резервні копії `*.bak`, `.env`.
+Паролі навчальних облікових записів у репозиторій не додаються.

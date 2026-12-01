@@ -6,6 +6,7 @@
 </head>
 <body>
   <h1>Пристрої</h1>
+  <p><a href="{% url 'monitoring:create' %}">Додати вимірювання</a></p>
   <form method="get" action="{% url 'monitoring:index' %}">
     <input type="search" name="q" value="{{ q }}" placeholder="Частина назви">
     <button type="submit">Знайти</button>

@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8">
   <title>{{ device.name }}</title>
+  <style>.over { color: #b00020; font-weight: bold; }</style>
 </head>
 <body>
   <h1>{{ device.name }}</h1>
@@ -10,9 +11,10 @@
   <p>Розташування (паспорт): {% if device.passport %}{{ device.passport.location }}{% else %}паспорта немає{% endif %}</p>
   <p>Мітки: {% for tag in device.tags.all %}{{ tag.name }}{% if not forloop.last %}, {% endif %}{% empty %}немає{% endfor %}</p>
   <h2>Вимірювання (від найновішого)</h2>
+  <p>Поріг: перевищенням вважається temperature &gt; {{ threshold }} °C.</p>
   <ul>
     {% for m in measurements %}
-    <li>{{ m.measured_at|date:"d.m.Y H:i" }}: {{ m.temperature }} °C</li>
+    <li{% if m.is_over_threshold %} class="over"{% endif %}>{{ m.measured_at|date:"d.m.Y H:i" }}: {{ m.temperature }} °C{% if m.is_over_threshold %} — ПЕРЕВИЩЕННЯ ПОРОГА{% endif %}</li>
     {% empty %}
     <li>Вимірювань немає</li>
     {% endfor %}

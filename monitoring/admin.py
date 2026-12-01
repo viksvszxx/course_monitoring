@@ -4,7 +4,8 @@ from .models import Device, Measurement, Passport, Tag
 
 @admin.register(Device)
 class DeviceAdmin(admin.ModelAdmin):
-    list_display = ["name", "serial"]
+    list_display = ["name", "serial", "owner"]
+    list_filter = ["owner"]
     search_fields = ["name", "serial"]
     filter_horizontal = ["tags"]
 

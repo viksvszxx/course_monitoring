@@ -5,7 +5,8 @@ from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
 from django.db.models import Avg, Count, ProtectedError
-from django.test import TestCase
+from django.test import Client, SimpleTestCase, TestCase
+from django.utils import timezone
 from django.urls import reverse
 from .models import Device, Measurement, Passport, Tag
 
@@ -197,3 +198,181 @@ class RelatedModelsTests(TestCase):
     def test_unique_tag_name(self):
         with self.assertRaises(IntegrityError), transaction.atomic():
             Tag.objects.create(name="Резерв")
+
+
+# ===================== ЛР18: форма, власність, CSRF, критерій > 35 =====================
+
+class MeanExample(SimpleTestCase):
+    """Навчальний приклад методички: для діагностики тимчасово змінити 25.00 на 26.00."""
+    def test_expected_mean(self):
+        values = [Decimal("20.00"), Decimal("30.00")]
+        self.assertEqual(sum(values) / len(values), Decimal("25.00"))
+
+
+def aware(hm):
+    return datetime.fromisoformat(f"2026-10-05T{hm}:00+00:00")
+
+
+class MeasurementFormTests(TestCase):
+    """Незалежні тестові дані: користувачі A і B, пристрої варіанта 5 з власниками."""
+
+    def setUp(self):
+        users = get_user_model()
+        self.user_a = users.objects.create_user("student_a", password="Demo-pass-2026", is_staff=True)
+        self.user_b = users.objects.create_user("student_b", password="Demo-pass-2026", is_staff=True)
+        self.dev_a = Device.objects.create(name="Мережа стійка", serial="V05-A", owner=self.user_a)
+        self.dev_b = Device.objects.create(name="Мережа шафа", serial="V05-B", owner=self.user_a)
+        self.orphan = Device.objects.create(name="Офіс", serial="V05-C")          # owner=NULL
+        self.url = reverse("monitoring:create")
+
+    def valid(self, device, temperature="31.00"):
+        return {"device": device.pk, "temperature": temperature, "measured_at": "2026-10-05T12:00"}
+
+    # --- позитивні сценарії ---
+    def test_get_shows_only_own_devices_and_changes_nothing(self):
+        self.client.force_login(self.user_a)
+        response = self.client.get(self.url)
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "csrfmiddlewaretoken")
+        devices = list(response.context["form"].fields["device"].queryset)
+        self.assertEqual(devices, [self.dev_a, self.dev_b])
+        self.assertEqual(Measurement.objects.count(), 0)
+
+    def test_owner_valid_post_creates_one_and_redirects(self):
+        self.client.force_login(self.user_a)
+        response = self.client.post(self.url, self.valid(self.dev_a))
+        self.assertRedirects(response, reverse("monitoring:detail", args=[self.dev_a.pk]))
+        self.assertEqual(Measurement.objects.count(), 1)
+        self.assertEqual(Measurement.objects.get().temperature, Decimal("31.00"))
+
+    def test_boundaries_minus80_and_150_accepted(self):
+        self.client.force_login(self.user_a)
+        for value in ("-80", "150"):
+            response = self.client.post(self.url, self.valid(self.dev_a, value))
+            self.assertEqual(response.status_code, 302)
+        self.assertEqual(sorted(Measurement.objects.values_list("temperature", flat=True)),
+                         [Decimal("-80.00"), Decimal("150.00")])
+
+    # --- обов'язковий негативний тест двох користувачів ---
+    def test_two_users_foreign_device_rejected_without_insert(self):
+        self.client.force_login(self.user_a)
+        self.assertEqual(self.client.post(self.url, self.valid(self.dev_a)).status_code, 302)
+        self.assertEqual(Measurement.objects.count(), 1)
+        self.client.force_login(self.user_b)
+        response = self.client.post(self.url, self.valid(self.dev_a))
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("device", response.context["form"].errors)
+        self.assertEqual(Measurement.objects.count(), 1)
+        self.assertEqual(self.dev_a.measurements.count(), 1)
+
+    def test_user_b_sees_no_foreign_devices(self):
+        self.client.force_login(self.user_b)
+        response = self.client.get(self.url)
+        self.assertEqual(list(response.context["form"].fields["device"].queryset), [])
+        self.assertNotContains(response, "V05-A")
+
+    def test_orphan_device_rejected(self):
+        self.client.force_login(self.user_a)
+        response = self.client.post(self.url, self.valid(self.orphan))
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("device", response.context["form"].errors)
+        self.assertEqual(Measurement.objects.count(), 0)
+
+    def test_unknown_device_rejected(self):
+        self.client.force_login(self.user_a)
+        data = self.valid(self.dev_a)
+        data["device"] = 9999
+        response = self.client.post(self.url, data)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("device", response.context["form"].errors)
+        self.assertEqual(Measurement.objects.count(), 0)
+
+    def test_empty_post_is_bound_with_required_errors(self):
+        self.client.force_login(self.user_a)
+        response = self.client.post(self.url, {})
+        form = response.context["form"]
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(form.is_bound)
+        self.assertEqual(set(form.errors), {"device", "temperature", "measured_at"})
+        self.assertEqual(Measurement.objects.count(), 0)
+
+    def test_151_rejected_by_form(self):
+        self.client.force_login(self.user_a)
+        response = self.client.post(self.url, self.valid(self.dev_a, "151"))
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("temperature", response.context["form"].errors)
+        self.assertEqual(Measurement.objects.count(), 0)
+
+    def test_anonymous_redirected_to_login_without_insert(self):
+        response = self.client.post(self.url, self.valid(self.dev_a))
+        self.assertEqual(response.status_code, 302)
+        self.assertIn("/admin/login/", response["Location"])
+        self.assertEqual(Measurement.objects.count(), 0)
+
+    def test_put_not_allowed(self):
+        self.client.force_login(self.user_a)
+        self.assertEqual(self.client.put(self.url).status_code, 405)
+        self.assertEqual(Measurement.objects.count(), 0)
+
+    # --- CSRF окремо ---
+    def test_csrf_missing_token_rejected(self):
+        client = Client(enforce_csrf_checks=True)
+        client.force_login(self.user_a)
+        response = client.post(self.url, self.valid(self.dev_a))
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(Measurement.objects.count(), 0)
+
+    def test_csrf_valid_token_own_device_ok_foreign_rejected(self):
+        client = Client(enforce_csrf_checks=True)
+        client.force_login(self.user_a)
+        client.get(self.url)
+        token = client.cookies["csrftoken"].value
+        response = client.post(self.url, {**self.valid(self.dev_a), "csrfmiddlewaretoken": token})
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(Measurement.objects.count(), 1)
+        client_b = Client(enforce_csrf_checks=True)
+        client_b.force_login(self.user_b)
+        client_b.get(self.url)
+        token_b = client_b.cookies["csrftoken"].value
+        response = client_b.post(self.url, {**self.valid(self.dev_a), "csrfmiddlewaretoken": token_b})
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("device", response.context["form"].errors)
+        self.assertEqual(Measurement.objects.count(), 1)
+
+    # --- сортування за aware datetime ---
+    def test_detail_sorted_by_aware_datetime(self):
+        for hm, value in (("09:00", "30.00"), ("10:00", "32.00"), ("08:00", "29.00")):
+            Measurement.objects.create(device=self.dev_a, temperature=Decimal(value), measured_at=aware(hm))
+        response = self.client.get(reverse("monitoring:detail", args=[self.dev_a.pk]))
+        times = [m.measured_at for m in response.context["measurements"]]
+        self.assertTrue(all(t.tzinfo is not None for t in times))
+        self.assertEqual(times, sorted(times, reverse=True))
+        self.assertEqual(times[0], aware("10:00"))
+
+    def test_protect_user_with_devices(self):
+        with self.assertRaises(ProtectedError):
+            self.user_a.delete()
+
+
+class ThresholdCriterionTests(TestCase):
+    """Додатковий критерій варіанта 5: позначати temperature > 35; рівно 35 — не перевищення."""
+
+    def setUp(self):
+        self.device = Device.objects.create(name="Мережа шафа", serial="V05-B")
+        self.url = reverse("monitoring:detail", args=[self.device.pk])
+
+    def add(self, value, hm):
+        return Measurement.objects.create(device=self.device, temperature=Decimal(value), measured_at=aware(hm))
+
+    def test_positive_37_marked(self):
+        self.add("37.00", "09:30")
+        response = self.client.get(self.url)
+        self.assertTrue(response.context["measurements"][0].is_over_threshold)
+        self.assertContains(response, "ПЕРЕВИЩЕННЯ ПОРОГА", count=1)
+
+    def test_negative_35_and_34_not_marked(self):
+        self.add("35.00", "09:00")
+        self.add("34.00", "10:00")
+        response = self.client.get(self.url)
+        self.assertFalse(any(m.is_over_threshold for m in response.context["measurements"]))
+        self.assertNotContains(response, "ПЕРЕВИЩЕННЯ ПОРОГА")

@@ -126,3 +126,7 @@ MAILERS = {
         'BACKEND': 'django.core.mail.backends.console.EmailBackend',
     },
 }
+
+
+# ЛР18: вхід для форми через адміністративну сторінку входу
+LOGIN_URL = "/admin/login/"
